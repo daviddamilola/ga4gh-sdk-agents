@@ -1,0 +1,149 @@
+# ga4gh-aai
+
+A Python SDK for the [GA4GH AAI OIDC Profile](https://ga4gh.github.io/aai/) and
+GA4GH Passports. It is a library, not an identity provider, broker or data service.
+
+It covers two roles and keeps them apart:
+
+| Role | Class | What it does |
+| --- | --- | --- |
+| Client (portal, CLI, workflow engine) | `AAIClient` | Authenticates a researcher at a Broker; obtains Visas (UserInfo) or a Passport (token exchange) |
+| Passport Clearinghouse (data service) | `Clearinghouse` | Validates Passports and Visas against an explicit trust policy and returns evidence |
+
+A valid Visa is **evidence**, not an access grant. The SDK never decides access; your
+policy does, and it does not replace a data access committee's approval process.
+
+Status: alpha (0.1.0). See [docs/compatibility.md](docs/compatibility.md) for exactly
+what is implemented and tested. This SDK does not claim GA4GH conformance; the AAI and
+Passport specifications in [ga4gh/aai](https://github.com/ga4gh/aai) are the source of
+truth.
+
+## Install
+
+Requires Python 3.10+. Dependencies: `httpx`, `PyJWT[crypto]`.
+
+```sh
+uv add ga4gh-aai        # inside this monorepo: uv sync
+```
+
+## Client
+
+```python
+from ga4gh_aai import AAIClient, errors
+
+client = AAIClient(
+    issuer="https://broker.example.org/oidc",  # exactly as the Broker publishes it
+    client_id="my-portal",
+    client_secret=SECRET,  # omit for a public client (PKCE only)
+    redirect_uri="https://portal.example.org/callback",
+)
+
+request = client.begin_authorization()  # keep `request` in the user's server-side session
+# ... redirect the user to request.url; the Broker redirects back to redirect_uri ...
+client.complete_authorization(request, callback_url)  # checks state, PKCE, ID token, nonce
+
+# AAI 1.2: exchange for a Passport bound to the service it will be sent to
+try:
+    passport = client.exchange_for_passport(["https://drs.example.org/ga4gh/drs/v1"])
+    headers = passport.bearer_for("https://drs.example.org/ga4gh/drs/v1/objects/abc")
+except errors.UnsupportedFeatureError:
+    # The Broker has no token exchange. Falling back is your explicit decision:
+    visas = client.fetch_visas()  # legacy UserInfo flow; unverified Visa JWTs
+```
+
+Three tokens, three audiences:
+
+- The **Passport-Scoped Access Token** (`client.tokens().access_token`) is for the Broker
+  only. The SDK sends it to the Broker's UserInfo and token endpoints and nowhere else.
+  Do not forward it to data services.
+- The **Passport** from token exchange goes to the services named when it was requested.
+  `PassportToken.bearer_for(url)` raises `TokenAudienceError` for any other URL.
+- The **ID token** is validated and kept by the client; it is never sent anywhere.
+
+Expired access tokens are refreshed when a refresh token exists; otherwise
+`TokenExpiredError` is raised. Tokens are kept in memory unless you pass a `token_store`.
+
+Runnable version: [examples/client_example.py](examples/client_example.py).
+
+## Clearinghouse
+
+```python
+from ga4gh_aai import Clearinghouse, TrustPolicy, TrustedBroker, TrustedVisaIssuer, errors
+
+clearinghouse = Clearinghouse(
+    TrustPolicy(
+        brokers=[TrustedBroker("https://broker.example.org/oidc")],
+        visa_issuers=[
+            TrustedVisaIssuer(
+                "https://visas.example.org",
+                jku=["https://visas.example.org/jwks"],
+                trusted_sources=["https://dac.example.org"],
+            )
+        ],
+    ),
+    audiences=["https://drs.example.org/ga4gh/drs/v1"],
+)
+
+try:
+    evidence = clearinghouse.validate_passport(bearer_token)
+except errors.ValidationError:
+    ...  # respond 401
+
+grants = evidence.find(
+    "ControlledAccessGrants",
+    value="https://dac.example.org/datasets/710",
+    source="https://dac.example.org",
+    by="dac",
+)
+allowed = bool(grants)  # <- this line is YOUR policy, not the SDK's
+```
+
+`evidence.visas` holds only Visas that passed every check. Visas that failed are listed
+in `evidence.rejected` with a typed reason and never count. Trust configuration is
+described in [docs/trust.md](docs/trust.md); a runnable example is in
+[examples/clearinghouse_example.py](examples/clearinghouse_example.py).
+
+## Security defaults
+
+- HTTPS only. Plain HTTP needs `UrlPolicy(allow_insecure_hosts={"localhost"})`.
+- Only `RS256` and `ES256` (AAI 1.2) or `RS256` (AAI 1.0). `none` and HMAC are refused.
+- The SDK fetches metadata and keys only from configured issuers and `jku` URLs. A `jku`
+  is checked against the trust policy before any request. Redirects are not followed.
+- Metadata and JWKS are cached for one hour; an unknown `kid` triggers a rate-limited
+  refetch so key rotation works.
+- Token values are wrapped in `SecretToken` (redacted `repr`) and never appear in logs
+  or exception messages. The `ga4gh_aai` logger emits no claim values.
+- Decoding is not validating: `decode_unverified()` returns `UnverifiedJwt`, and
+  `ValidatedVisa` / `ValidatedPassport` can only be created by the validators.
+- There is no fallback that accepts a credential that failed a check.
+
+## Limitations
+
+- Synchronous API only.
+- Access Token Polling is not implemented. Legacy Visa Access Tokens older than one hour
+  are therefore rejected (`StaleVisaError`).
+- Token revocation beyond `exp` / `asserted` checks is not implemented; re-validate on
+  each request or bound your sessions with `access_expiry()`.
+- No Broker, Passport Issuer or Visa Issuer building blocks.
+- The optional adapter for the GA4GH SDK Python bindings is not included. Those bindings
+  currently store configured credentials without sending them in requests, so an adapter
+  could not authenticate calls. Until that changes, attach `PassportToken.bearer_for(url)`
+  to your own HTTP requests.
+- Tested against the in-process interoperability environment in `tests/conftest.py`.
+  The only test against a real provider is the opt-in discovery/JWKS smoke test
+  (`GA4GH_AAI_LIVE_ISSUER=<issuer> uv run pytest -m live`), which passes against
+  LS Login (`https://login.aai.lifescience-ri.eu/oidc/`). No login, UserInfo or token
+  exchange has been run against a real Broker yet.
+
+## Layout
+
+```
+client.py         AAIClient facade
+clearinghouse.py  Clearinghouse facade and expiry helpers
+oidc.py           one function per protocol step (authorization, token, exchange, UserInfo)
+validation.py     VisaValidator, PassportValidator, identity binding
+conditions.py     Visa `conditions` matching
+trust.py          TrustPolicy
+http.py discovery.py keys.py storage.py   ports and adapters
+models.py errors.py profile.py            value objects, typed errors, version profiles
+```
