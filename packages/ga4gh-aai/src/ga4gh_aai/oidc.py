@@ -12,10 +12,13 @@ import hmac
 import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 from urllib.parse import quote, urlencode
 
+from pydantic import Field, field_validator
+
 from . import _jwt
+from ._model import ErrorType, WireModel
 from .discovery import ProviderMetadata
 from .errors import (
     ConfigurationError,
@@ -168,6 +171,28 @@ def _oauth_error(response: HttpResponse) -> Exception:
     return ProtocolError(f"token endpoint returned HTTP {response.status} without an OAuth error")
 
 
+class _TokenResponse(WireModel):
+    """RFC 6749 section 5.1."""
+
+    error_type: ClassVar[ErrorType] = ProtocolError
+    label: ClassVar[str] = "token response"
+
+    access_token: str = Field(min_length=1)
+    token_type: str
+    expires_in: float | None = None
+    scope: str | None = None
+    refresh_token: str | None = None
+    id_token: str | None = None
+    issued_token_type: str | None = None
+
+    @field_validator("token_type")
+    @classmethod
+    def _bearer(cls, value: str) -> str:
+        if value.lower() != "bearer":
+            raise ValueError("is not Bearer")
+        return value
+
+
 def _token_set(
     body: dict[str, Any],
     *,
@@ -176,32 +201,19 @@ def _token_set(
     previous: TokenSet | None = None,
     subject: str | None = None,
 ) -> TokenSet:
-    access_token = body.get("access_token")
-    token_type = body.get("token_type")
-    if not isinstance(access_token, str) or not access_token:
-        raise ProtocolError("token response has no 'access_token'")
-    if not isinstance(token_type, str) or token_type.lower() != "bearer":
-        raise ProtocolError("token response 'token_type' is not Bearer")
-    expires_in = body.get("expires_in")
-    if expires_in is not None and (
-        isinstance(expires_in, bool) or not isinstance(expires_in, (int, float))
-    ):
-        raise ProtocolError("token response 'expires_in' is not a number")
-    scope = body.get("scope")
-    refresh = body.get("refresh_token")
-    id_token = body.get("id_token")
+    response = _TokenResponse.parse(body)
     return TokenSet(
         issuer=issuer,
-        access_token=SecretToken(access_token),
+        access_token=SecretToken(response.access_token),
         token_type="Bearer",  # noqa: S106
-        expires_at=now + float(expires_in) if expires_in is not None else None,
-        scope=tuple(scope.split())
-        if isinstance(scope, str)
+        expires_at=now + response.expires_in if response.expires_in is not None else None,
+        scope=tuple(response.scope.split())
+        if response.scope is not None
         else (previous.scope if previous else None),
-        refresh_token=SecretToken(refresh)
-        if isinstance(refresh, str) and refresh
+        refresh_token=SecretToken(response.refresh_token)
+        if response.refresh_token
         else (previous.refresh_token if previous else None),
-        id_token=SecretToken(id_token) if isinstance(id_token, str) and id_token else None,
+        id_token=SecretToken(response.id_token) if response.id_token else None,
         subject=subject or (previous.subject if previous else None),
     )
 
@@ -300,12 +312,10 @@ def exchange_for_passport(
                 f"{metadata.issuer} does not support token exchange; use the UserInfo flow"
             ) from error
         raise
-    passport = body.get("access_token")
-    if not isinstance(passport, str) or not passport:
-        raise ProtocolError("token exchange response has no 'access_token'")
-    if body.get("issued_token_type") != PASSPORT_TOKEN_TYPE:
+    response = _TokenResponse.parse(body)
+    if response.issued_token_type != PASSPORT_TOKEN_TYPE:
         raise ProtocolError("token exchange did not issue a GA4GH Passport")
-    return SecretToken(passport)
+    return SecretToken(response.access_token)
 
 
 # --- ID token and UserInfo ---------------------------------------------------

@@ -12,10 +12,23 @@ from __future__ import annotations
 import enum
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
-from urllib.parse import urlsplit
+from typing import Any, ClassVar, Literal
+from urllib.parse import unquote, urlsplit
 
-from .errors import ConfigurationError, TokenAudienceError, ValidationError
+from pydantic import ConfigDict, Field, SerializationInfo, field_validator, model_validator
+from pydantic_core import core_schema
+from typing_extensions import Self
+
+from ._model import ErrorType, Model, WireModel
+from .errors import (
+    ConfigurationError,
+    InvalidClaimsError,
+    TokenAudienceError,
+    ValidationError,
+)
+
+#: ``model_dump`` context key that makes :class:`SecretToken` fields serialise in clear.
+REVEAL_SECRETS = "ga4gh_aai_reveal_secrets"
 
 
 class SecretToken:
@@ -42,6 +55,30 @@ class SecretToken:
     def __hash__(self) -> int:
         return hash(self._value)
 
+    # -- pydantic: accepts a str or a SecretToken; serialises redacted unless asked ------
+
+    @classmethod
+    def _coerce(cls, value: Any) -> SecretToken:
+        return value if isinstance(value, SecretToken) else cls(value)
+
+    def _serialize(self, info: SerializationInfo) -> str:
+        if isinstance(info.context, dict) and info.context.get(REVEAL_SECRETS) is True:
+            return self._value
+        return "<redacted>"
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: Any, handler: Any) -> core_schema.CoreSchema:
+        return core_schema.no_info_plain_validator_function(
+            cls._coerce,
+            serialization=core_schema.plain_serializer_function_ser_schema(
+                cls._serialize, info_arg=True
+            ),
+        )
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema: Any, handler: Any) -> dict[str, Any]:
+        return {"type": "string", "format": "password", "writeOnly": True}
+
 
 @dataclass(frozen=True)
 class UnverifiedJwt:
@@ -51,13 +88,17 @@ class UnverifiedJwt:
     claims: Mapping[str, Any] = field(repr=False)
 
 
-@dataclass(frozen=True)
-class TokenSet:
+class TokenSet(Model):
     """Tokens issued to this client by the Broker.
 
     ``access_token`` is the Passport-Scoped Access Token. It is for the Broker only
     (UserInfo and token exchange) and must not be forwarded to other services.
+
+    ``model_dump()`` redacts the tokens. A :class:`~ga4gh_aai.storage.TokenStore` that
+    has to persist them uses :meth:`to_storage` / :meth:`from_storage`.
     """
+
+    label: ClassVar[str] = "token set"
 
     issuer: str
     access_token: SecretToken
@@ -70,6 +111,14 @@ class TokenSet:
 
     def is_expired(self, now: float, leeway: float = 30.0) -> bool:
         return self.expires_at is not None and now >= self.expires_at - leeway
+
+    def to_storage(self) -> dict[str, Any]:
+        """JSON-compatible form that CONTAINS THE TOKENS. Only for a secure token store."""
+        return self.model_dump(mode="json", context={REVEAL_SECRETS: True})
+
+    @classmethod
+    def from_storage(cls, data: Any) -> TokenSet:
+        return cls.parse(data)
 
 
 @dataclass(frozen=True)
@@ -153,19 +202,110 @@ class ConditionClause:
     matchers: tuple[tuple[str, str, str], ...]
 
 
-@dataclass(frozen=True)
-class VisaObject:
-    """The ``ga4gh_visa_v1`` claim."""
+LINKED_IDENTITIES = "LinkedIdentities"
+#: Standard types whose ``value`` is a URL Claim.
+URL_VALUED_VISA_TYPES = ("AcceptedTermsAndPolicies", "ResearcherStatus", "ControlledAccessGrants")
+#: Standard types that MUST carry ``by``.
+BY_REQUIRED_VISA_TYPES = ("AcceptedTermsAndPolicies", "ControlledAccessGrants")
+STANDARD_VISA_TYPES = frozenset({"AffiliationAndRole", LINKED_IDENTITIES, *URL_VALUED_VISA_TYPES})
+MAX_URL_CLAIM_LENGTH = 255
 
-    type: str
+#: String-valued Visa Object claims a condition clause may match (``type`` is always required).
+CONDITION_MATCHABLE = ("value", "source", "by")
+_CONDITION_FORBIDDEN = ("conditions", "asserted")
+
+
+def parse_linked_identities(value: str) -> tuple[tuple[str, str], ...]:
+    """Decode a LinkedIdentities value into (sub, iss) pairs."""
+    pairs = []
+    for entry in value.split(";"):
+        sub, sep, iss = entry.partition(",")
+        if not sep or not sub or not iss or "," in iss:
+            raise InvalidClaimsError("LinkedIdentities value is not '<sub>,<iss>' entries")
+        pairs.append((unquote(sub), unquote(iss)))
+    return tuple(pairs)
+
+
+def parse_conditions(raw: Any) -> tuple[tuple[ConditionClause, ...], ...]:
+    """Parse the two-nested-lists structure. Malformed structure rejects the Visa."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise InvalidClaimsError("visa 'conditions' is not a list")
+    parsed = []
+    for group in raw:
+        if not isinstance(group, list) or not group:
+            raise InvalidClaimsError("visa 'conditions' must be a list of non-empty lists")
+        parsed.append(tuple(_parse_clause(clause) for clause in group))
+    return tuple(parsed)
+
+
+def _parse_clause(clause: Any) -> ConditionClause:
+    if not isinstance(clause, dict):
+        raise InvalidClaimsError("condition clause is not an object")
+    type_ = clause.get("type")
+    if not isinstance(type_, str) or not type_:
+        raise InvalidClaimsError("condition clause has no 'type'")
+    matchers = []
+    for name, spec in clause.items():
+        if name == "type":
+            continue
+        if name in _CONDITION_FORBIDDEN:
+            raise InvalidClaimsError(f"condition clause must not match '{name}'")
+        if not isinstance(spec, str):
+            raise InvalidClaimsError("condition clause values must be strings")
+        kind, sep, suffix = spec.partition(":")
+        if not sep:
+            kind = ""  # no prefix: can never match
+        matchers.append((name, kind, suffix))
+    if not matchers:
+        raise InvalidClaimsError("condition clause needs a claim besides 'type'")
+    return ConditionClause(type=type_, matchers=tuple(matchers))
+
+
+class VisaObject(WireModel):
+    """The ``ga4gh_visa_v1`` claim, with the Passport specification's shape rules applied.
+
+    Build it from a decoded claim with ``VisaObject.parse(claim)``; a claim that breaks a
+    rule raises :class:`~ga4gh_aai.errors.InvalidClaimsError`. Parsing checks shape only.
+    Whether the Visa is trusted, current and of a supported type is the validator's job.
+    """
+
+    model_config = ConfigDict(extra="allow")
+    error_type: ClassVar[ErrorType] = InvalidClaimsError
+    label: ClassVar[str] = "visa object"
+
+    type: str = Field(min_length=1)
     asserted: float
-    value: str
-    source: str
-    by: str | None = None
+    value: str = Field(min_length=1)
+    source: str = Field(min_length=1, max_length=MAX_URL_CLAIM_LENGTH)
+    by: Literal["self", "peer", "system", "so", "dac"] | None = None
     #: Disjunctive normal form: outer tuple is OR, inner tuple is AND.
     conditions: tuple[tuple[ConditionClause, ...], ...] = ()
-    #: Claims this SDK does not know. Ignored for all decisions.
-    extra: Mapping[str, Any] = field(default_factory=dict, repr=False)
+
+    @field_validator("conditions", mode="before")
+    @classmethod
+    def _conditions(cls, raw: Any) -> Any:
+        if isinstance(raw, tuple):  # already parsed
+            return raw
+        return parse_conditions(raw)
+
+    @model_validator(mode="after")
+    def _type_rules(self) -> Self:
+        if self.type in BY_REQUIRED_VISA_TYPES and self.by is None:
+            raise ValueError(f"a {self.type} visa must include 'by'")
+        if self.type in URL_VALUED_VISA_TYPES and len(self.value) > MAX_URL_CLAIM_LENGTH:
+            raise ValueError("'value' exceeds the URL claim length limit")
+        if self.type == "AffiliationAndRole" and "@" not in self.value:
+            raise ValueError("AffiliationAndRole value has no '@'")
+        if self.type == LINKED_IDENTITIES:
+            parse_linked_identities(self.value)
+        return self
+
+    @property
+    def extra(self) -> Mapping[str, Any]:
+        """Claims this SDK does not know. Ignored for all decisions."""
+        return self.model_extra or {}
 
 
 _SEAL = object()

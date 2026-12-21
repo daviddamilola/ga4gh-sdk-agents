@@ -20,7 +20,7 @@ truth.
 
 ## Install
 
-Requires Python 3.10+. Dependencies: `httpx`, `PyJWT[crypto]`.
+Requires Python 3.10+. Dependencies: `httpx`, `PyJWT[crypto]`, `pydantic` (v2).
 
 ```sh
 uv add ga4gh-aai        # inside this monorepo: uv sync
@@ -62,6 +62,8 @@ Three tokens, three audiences:
 
 Expired access tokens are refreshed when a refresh token exists; otherwise
 `TokenExpiredError` is raised. Tokens are kept in memory unless you pass a `token_store`.
+A store that persists them uses `TokenSet.to_storage()` and `TokenSet.from_storage()`;
+`model_dump()` and `repr` always redact the token values.
 
 Runnable version: [examples/client_example.py](examples/client_example.py).
 
@@ -72,10 +74,10 @@ from ga4gh_aai import Clearinghouse, TrustPolicy, TrustedBroker, TrustedVisaIssu
 
 clearinghouse = Clearinghouse(
     TrustPolicy(
-        brokers=[TrustedBroker("https://broker.example.org/oidc")],
+        brokers=[TrustedBroker(issuer="https://broker.example.org/oidc")],
         visa_issuers=[
             TrustedVisaIssuer(
-                "https://visas.example.org",
+                issuer="https://visas.example.org",
                 jku=["https://visas.example.org/jwks"],
                 trusted_sources=["https://dac.example.org"],
             )
@@ -115,6 +117,9 @@ described in [docs/trust.md](docs/trust.md); a runnable example is in
   or exception messages. The `ga4gh_aai` logger emits no claim values.
 - Decoding is not validating: `decode_unverified()` returns `UnverifiedJwt`, and
   `ValidatedVisa` / `ValidatedPassport` can only be created by the validators.
+- Data from providers (discovery metadata, token responses, Visa claims) is parsed by
+  strict pydantic models: no type coercion, and a failure is one of the SDK's typed
+  errors whose message names the field and never contains the value.
 - There is no fallback that accepts a credential that failed a check.
 
 ## Limitations
@@ -146,4 +151,5 @@ conditions.py     Visa `conditions` matching
 trust.py          TrustPolicy
 http.py discovery.py keys.py storage.py   ports and adapters
 models.py errors.py profile.py            value objects, typed errors, version profiles
+_model.py                                 shared pydantic base (typed errors, no values in messages)
 ```

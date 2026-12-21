@@ -4,10 +4,37 @@ A Passport Clearinghouse must trust the Broker, the Visa Issuer and the Visa Ass
 Source before a Visa counts. `TrustPolicy` lists all three. Anything not listed is
 rejected, and the SDK makes no network request on its behalf.
 
+## Loading from a file
+
+The trust models are pydantic models, so a policy can live in a JSON or YAML file:
+
+```python
+import json
+from ga4gh_aai import TrustPolicy
+
+policy = TrustPolicy.parse(json.load(open("trust.json")))
+```
+
+```json
+{
+  "brokers": [{"issuer": "https://broker.example.org/oidc"}],
+  "visa_issuers": [
+    {
+      "issuer": "https://visas.example.org",
+      "jku": ["https://visas.example.org/jwks"],
+      "trusted_sources": ["https://dac.example.org"]
+    }
+  ]
+}
+```
+
+Unknown keys, duplicate issuers and incomplete entries raise `ConfigurationError`.
+`TrustPolicy.model_json_schema()` gives the JSON Schema for the file.
+
 ## Brokers
 
 ```python
-TrustedBroker("https://broker.example.org/oidc")
+TrustedBroker(issuer="https://broker.example.org/oidc")
 ```
 
 `issuer` must equal the `iss` claim byte for byte, including any trailing slash.
@@ -18,7 +45,7 @@ issuer's discovery document.
 
 ```python
 TrustedVisaIssuer(
-    "https://visas.example.org",
+    issuer="https://visas.example.org",
     jku=["https://visas.example.org/jwks"],
     trusted_sources=["https://dac.example.org"],
 )
