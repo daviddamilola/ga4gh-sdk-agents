@@ -1,0 +1,46 @@
+[project]
+name = "ga4gh-sdk-agents"
+version = "0.0.0"
+description = "Monorepo of GA4GH service SDKs and the agentic layer that deploys them."
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+ga4gh-aai = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "ga4gh-aai",
+    "pytest>=8",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["packages"]
+pythonpath = ["packages/ga4gh-aai/tests"]
+addopts = "-ra --import-mode=importlib"
+markers = ["live: talks to a real AAI provider; opt in with GA4GH_AAI_LIVE_ISSUER"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["packages/*/src", "packages/*/tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S105", "S106"]
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+files = ["packages/ga4gh-aai/src"]
