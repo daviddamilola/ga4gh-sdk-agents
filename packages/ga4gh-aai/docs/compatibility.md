@@ -14,7 +14,8 @@ The specifications govern; this table records what the SDK does and where it is 
 The SDK does not claim full compatibility with any version.
 
 Status: **yes** = implemented and tested; **partial** = see note; **no** = not implemented.
-Tests are in `tests/`; `C` = `test_client.py`, `H` = `test_clearinghouse.py`, `U` = `test_units.py`.
+Tests are in `tests/`; `C` = `test_client.py`, `H` = `test_clearinghouse.py`, `U` = `test_units.py`,
+`A` = `test_sdk_adapter.py`.
 
 ## Client role
 
@@ -31,6 +32,7 @@ Tests are in `tests/`; `C` = `test_client.py`, `H` = `test_clearinghouse.py`, `U
 | Refresh tokens | RFC 6749 6 | yes | yes | C `test_expired_token_*`, `test_failed_refresh_*` |
 | Access token sent only to the Broker | AAI, flow description | yes | yes | C `test_access_token_only_ever_reaches_the_broker` |
 | Passport sent only to named destinations | SDK safeguard | n/a | yes | C `test_passport_is_bound_to_its_destinations` |
+| Passport as bearer for GA4GH SDK clients (`ga4gh_aai.sdk`, `ga4gh-sdk` 0.1.0) | SDK integration | n/a | yes | A `test_real_bindings_*`, `test_audience_outside_*` |
 | Encrypted channels | AAI, Clients 2 | yes | yes | C `test_http_issuer_*`, U |
 | Client authentication `client_secret_basic` / `client_secret_post` / none | RFC 6749 2.3 | partial: `basic` and public tested | same | C |
 | `private_key_jwt`, mTLS, DPoP, PAR | n/a | no | no | |
@@ -66,7 +68,6 @@ Tests are in `tests/`; `C` = `test_client.py`, `H` = `test_clearinghouse.py`, `U
 
 | Item | Note |
 | --- | --- |
-| GA4GH SDK adapter | Blocked: the GA4GH SDK Python bindings do not yet send configured credentials. |
 | Broker / Visa Issuer building blocks | Later, if needed. |
 | TypeScript SDK | Later, if needed. |
 | Async API | Not planned for the MVP. |

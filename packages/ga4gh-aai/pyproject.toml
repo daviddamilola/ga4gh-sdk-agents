@@ -20,6 +20,10 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.optional-dependencies]
+# The GA4GH SDK Python bindings, for ga4gh_aai.sdk. They need Python 3.11+.
+sdk = ["ga4gh-sdk>=0.1.0; python_version >= '3.11'"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

@@ -322,12 +322,32 @@ dependencies = [
     { name = "typing-extensions" },
 ]
 
+[package.optional-dependencies]
+sdk = [
+    { name = "ga4gh-sdk", marker = "python_full_version >= '3.11'" },
+]
+
 [package.metadata]
 requires-dist = [
+    { name = "ga4gh-sdk", marker = "python_full_version >= '3.11' and extra == 'sdk'", specifier = ">=0.1.0" },
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.9,<3" },
     { name = "typing-extensions", specifier = ">=4.6" },
+]
+provides-extras = ["sdk"]
+
+[[package]]
+name = "ga4gh-sdk"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9e/6c/b9e58e1499cc30e54aa638c6947db615c12dca8063ca0fa6f56916f8c3a1/ga4gh_sdk-0.1.0.tar.gz", hash = "sha256:a2f68f72882d2ce287a899fe8fce4681ab2aaf7fb40b468c84fe8519d207ff80", size = 467142, upload-time = "2026-11-24T00:59:37.771Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/20/fd/a7e6550ba99168502bc95d0fb97308914f591f56cdf80282fa213a24001e/ga4gh_sdk-0.1.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:a3b96ef5ed7fd0e636bd41dccecbdcf5063a6d355671715eb788409d4a17cb69", size = 3875185, upload-time = "2026-11-24T00:59:28.017Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/64/ec8bb30e6567ad8bffde228d00f29f291ea2cca465750f47caaa997b70b0/ga4gh_sdk-0.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:7407c7da07235e8bd254d859c5c1fb3668a8ab31e70d6f55c642196e3e1c7ff1", size = 3799428, upload-time = "2026-11-24T00:59:30.161Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/3f/0394681937f346eb7b4c9f63cdf6ef32dfe4eb87b7c7438edad7eaccbc3e/ga4gh_sdk-0.1.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:570e8175866d728fa8dd1d94a3e1f23bd62541aea930041e811d2e7c7855fbb4", size = 4297734, upload-time = "2026-11-24T00:59:31.949Z" },
+    { url = "https://files.pythonhosted.org/packages/44/02/5cee371c57ab0843ae07d0ec77124022ec646325082413084c5b7d355619/ga4gh_sdk-0.1.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:bf6fc9b410ae609e4470b32771c5780169cd5c772c3a5fd05f9f8390afb43d36", size = 4185240, upload-time = "2026-11-24T00:59:34.314Z" },
+    { url = "https://files.pythonhosted.org/packages/52/b8/126bce9d2cf2257ce1c062afb899c034324530c67a2e2fcec7fed916fdf0/ga4gh_sdk-0.1.0-cp311-abi3-win_amd64.whl", hash = "sha256:3b93aad28846017789015e494949246601cce3b1d5a4d3998553039e4ccf6221", size = 3739731, upload-time = "2026-11-24T00:59:36.232Z" },
 ]
 
 [[package]]
@@ -338,6 +358,7 @@ source = { virtual = "." }
 [package.dev-dependencies]
 dev = [
     { name = "ga4gh-aai" },
+    { name = "ga4gh-sdk", marker = "python_full_version >= '3.11'" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "ruff" },
@@ -348,6 +369,7 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "ga4gh-aai", editable = "packages/ga4gh-aai" },
+    { name = "ga4gh-sdk", marker = "python_full_version >= '3.11'", specifier = ">=0.1.0" },
     { name = "mypy", specifier = ">=1.11" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.6" },
