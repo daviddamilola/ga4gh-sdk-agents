@@ -13,8 +13,8 @@ from typing import Any
 
 import jwt
 
+from ._flow import Flow, get_json
 from .errors import KeyNotFoundError, ProtocolError
-from .http import SafeHttp
 
 logger = logging.getLogger("ga4gh_aai")
 
@@ -58,19 +58,17 @@ def select_key(jwks: Mapping[str, Any], kid: str | None, alg: str) -> Any:
 class KeyResolver:
     def __init__(
         self,
-        http: SafeHttp,
         *,
         ttl: float = 3600.0,
         min_refetch_interval: float = 60.0,
         clock: Clock = time.time,
     ):
-        self._http = http
         self._ttl = ttl
         self._min_refetch = min_refetch_interval
         self._clock = clock
         self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
-    def from_url(self, jwks_url: str, kid: str | None, alg: str) -> Any:
+    def from_url(self, jwks_url: str, kid: str | None, alg: str) -> Flow[Any]:
         """Resolve a key from a JWKS URL the *caller* has already established as trusted."""
         now = self._clock()
         cached = self._cache.get(jwks_url)
@@ -81,6 +79,6 @@ class KeyResolver:
                 if now - cached[0] < self._min_refetch:
                     raise
                 logger.info("unknown kid; refetching JWKS to pick up key rotation")
-        jwks = self._http.get_json(jwks_url, "JWKS")
+        jwks = yield from get_json(jwks_url, "JWKS")
         self._cache[jwks_url] = (now, jwks)
         return select_key(jwks, kid, alg)

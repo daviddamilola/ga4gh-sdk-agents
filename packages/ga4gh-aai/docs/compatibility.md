@@ -17,6 +17,12 @@ Status: **yes** = implemented and tested; **partial** = see note; **no** = not i
 Tests are in `tests/`; `C` = `test_client.py`, `H` = `test_clearinghouse.py`, `U` = `test_units.py`,
 `A` = `test_sdk_adapter.py`.
 
+Every row applies to the asyncio classes (`AsyncAAIClient`, `AsyncClearinghouse`) as
+well as the blocking ones. Both run the same implementation of each step, and
+`test_client.py` and `test_clearinghouse.py` run every case against both. What only
+the asyncio API has (one refresh under concurrent calls, async transport and token
+store, closing) is tested in `test_async.py`.
+
 ## Client role
 
 | Requirement | Spec | 1.0 profile | 1.2 profile | Tests |
@@ -70,7 +76,7 @@ Tests are in `tests/`; `C` = `test_client.py`, `H` = `test_clearinghouse.py`, `U
 | --- | --- |
 | Broker / Visa Issuer building blocks | Later, if needed. |
 | TypeScript SDK | Later, if needed. |
-| Async API | Not planned for the MVP. |
+| GA4GH SDK adapter for the asyncio client | The bindings call their token provider from a worker thread; use the blocking `AAIClient` there. |
 | Interoperability run against a real Broker with a real login | Only discovery/JWKS is covered by the opt-in live test. |
 
 # Version and migration guide

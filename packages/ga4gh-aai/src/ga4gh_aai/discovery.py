@@ -8,9 +8,10 @@ from typing import Any, ClassVar
 
 from pydantic import Field, model_validator
 
+from ._flow import Flow, get_json
 from ._model import ErrorType, WireModel
 from .errors import DiscoveryError
-from .http import SafeHttp
+from .http import UrlPolicy
 
 Clock = Callable[[], float]
 
@@ -52,24 +53,24 @@ class MetadataProvider:
     does not decide trust, it only refuses metadata that does not belong to the issuer.
     """
 
-    def __init__(self, http: SafeHttp, *, ttl: float = 3600.0, clock: Clock = time.time):
-        self._http = http
+    def __init__(self, policy: UrlPolicy, *, ttl: float = 3600.0, clock: Clock = time.time):
+        self._policy = policy
         self._ttl = ttl
         self._clock = clock
         self._cache: dict[str, tuple[float, ProviderMetadata]] = {}
 
-    def get(self, issuer: str) -> ProviderMetadata:
+    def get(self, issuer: str) -> Flow[ProviderMetadata]:
         cached = self._cache.get(issuer)
         now = self._clock()
         if cached and now - cached[0] < self._ttl:
             return cached[1]
-        metadata = self._fetch(issuer)
+        metadata = yield from self._fetch(issuer)
         self._cache[issuer] = (now, metadata)
         return metadata
 
-    def _fetch(self, issuer: str) -> ProviderMetadata:
+    def _fetch(self, issuer: str) -> Flow[ProviderMetadata]:
         url = issuer.rstrip("/") + "/.well-known/openid-configuration"
-        raw = self._http.get_json(url, "discovery")
+        raw = yield from get_json(url, "discovery")
         if raw.get("issuer") != issuer:
             raise DiscoveryError(
                 f"metadata served for {issuer} names a different issuer; "
@@ -79,5 +80,5 @@ class MetadataProvider:
         for name in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"):
             value = getattr(metadata, name)
             if value is not None:
-                self._http.policy.check(value, name)
+                self._policy.check(value, name)
         return metadata

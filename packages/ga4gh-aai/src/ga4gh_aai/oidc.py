@@ -1,7 +1,8 @@
 """Protocol steps (strategies) used by the client facade and the clearinghouse.
 
-Each function performs exactly one protocol interaction and can be used directly
-when the facade is too coarse.
+Each function is exactly one protocol interaction. The ones that talk to the Broker
+are flows (see :mod:`ga4gh_aai._flow`): the blocking and asyncio facades run the same
+step, so its checks cannot differ between them.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from urllib.parse import quote, urlencode
 from pydantic import Field, field_validator
 
 from . import _jwt
+from ._flow import Flow, http_request
 from ._model import ErrorType, WireModel
 from .discovery import ProviderMetadata
 from .errors import (
@@ -29,7 +31,7 @@ from .errors import (
     StateMismatchError,
     UnsupportedFeatureError,
 )
-from .http import HttpResponse, SafeHttp
+from .http import HttpResponse
 from .keys import KeyResolver
 from .models import SecretToken, TokenSet
 from .profile import (
@@ -142,14 +144,13 @@ def authorization_code_from_callback(
 
 
 def _token_endpoint_call(
-    http: SafeHttp,
     metadata: ProviderMetadata,
     credentials: ClientCredentials,
     form: dict[str, str | list[str]],
-) -> dict[str, Any]:
+) -> Flow[dict[str, Any]]:
     headers = {"Accept": "application/json"}
     credentials.apply(form, headers)
-    response = http.request(
+    response = yield from http_request(
         "POST", metadata.require("token_endpoint"), "token", headers=headers, form=form
     )
     if response.status != 200:
@@ -219,7 +220,6 @@ def _token_set(
 
 
 def redeem_authorization_code(
-    http: SafeHttp,
     metadata: ProviderMetadata,
     credentials: ClientCredentials,
     keys: KeyResolver,
@@ -229,9 +229,8 @@ def redeem_authorization_code(
     *,
     clock: Clock,
     leeway: float = 60.0,
-) -> TokenSet:
-    body = _token_endpoint_call(
-        http,
+) -> Flow[TokenSet]:
+    body = yield from _token_endpoint_call(
         metadata,
         credentials,
         {
@@ -244,7 +243,7 @@ def redeem_authorization_code(
     id_token = body.get("id_token")
     if not isinstance(id_token, str):
         raise ProtocolError("token response has no 'id_token' although 'openid' was requested")
-    claims = validate_id_token(
+    claims = yield from validate_id_token(
         id_token,
         metadata,
         keys,
@@ -258,17 +257,15 @@ def redeem_authorization_code(
 
 
 def refresh_tokens(
-    http: SafeHttp,
     metadata: ProviderMetadata,
     credentials: ClientCredentials,
     tokens: TokenSet,
     *,
     clock: Clock,
-) -> TokenSet:
+) -> Flow[TokenSet]:
     if tokens.refresh_token is None:
         raise UnsupportedFeatureError("no refresh token was issued; the user must re-authenticate")
-    body = _token_endpoint_call(
-        http,
+    body = yield from _token_endpoint_call(
         metadata,
         credentials,
         {"grant_type": "refresh_token", "refresh_token": tokens.refresh_token.reveal()},
@@ -277,14 +274,13 @@ def refresh_tokens(
 
 
 def exchange_for_passport(
-    http: SafeHttp,
     metadata: ProviderMetadata,
     credentials: ClientCredentials,
     profile: AAIProfile,
     access_token: SecretToken,
     *,
     resources: tuple[str, ...] = (),
-) -> SecretToken:
+) -> Flow[SecretToken]:
     """RFC 8693 token exchange of a Passport-Scoped Access Token for a Passport JWT."""
     if not profile.passport_token_exchange:
         raise UnsupportedFeatureError(
@@ -305,7 +301,7 @@ def exchange_for_passport(
     if resources:
         form["resource"] = list(resources)
     try:
-        body = _token_endpoint_call(http, metadata, credentials, form)
+        body = yield from _token_endpoint_call(metadata, credentials, form)
     except OAuthError as error:
         if error.error == "unsupported_grant_type":
             raise UnsupportedFeatureError(
@@ -331,11 +327,13 @@ def validate_id_token(
     nonce: str,
     now: float,
     leeway: float = 60.0,
-) -> dict[str, Any]:
+) -> Flow[dict[str, Any]]:
     unverified = _jwt.decode_unverified(id_token)
     alg = _jwt.permitted_alg(unverified.header, profile)
     kid = unverified.header.get("kid")
-    key = keys.from_url(metadata.require("jwks_uri"), kid if isinstance(kid, str) else None, alg)
+    key = yield from keys.from_url(
+        metadata.require("jwks_uri"), kid if isinstance(kid, str) else None, alg
+    )
     claims = _jwt.verify_signature(id_token, key, alg)
     if claims.get("iss") != metadata.issuer:
         raise InvalidClaimsError("ID token was issued by a different issuer")
@@ -355,19 +353,18 @@ def validate_id_token(
 
 
 def fetch_userinfo(
-    http: SafeHttp,
     metadata: ProviderMetadata,
     keys: KeyResolver,
     profile: AAIProfile,
     access_token: SecretToken,
     *,
     expected_subject: str | None = None,
-) -> tuple[str, tuple[str, ...], dict[str, Any]]:
+) -> Flow[tuple[str, tuple[str, ...], dict[str, Any]]]:
     """Call the Broker's UserInfo endpoint. Returns (sub, unverified visa JWTs, all claims).
 
     The access token is sent only to the ``userinfo_endpoint`` from the Broker's metadata.
     """
-    response = http.request(
+    response = yield from http_request(
         "GET",
         metadata.require("userinfo_endpoint"),
         "userinfo",
@@ -387,7 +384,7 @@ def fetch_userinfo(
         unverified = _jwt.decode_unverified(token)
         alg = _jwt.permitted_alg(unverified.header, profile)
         kid = unverified.header.get("kid")
-        key = keys.from_url(
+        key = yield from keys.from_url(
             metadata.require("jwks_uri"), kid if isinstance(kid, str) else None, alg
         )
         claims = _jwt.verify_signature(token, key, alg)

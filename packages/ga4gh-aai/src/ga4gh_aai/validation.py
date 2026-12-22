@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection, Iterable
 from typing import Any, Literal
 
 from . import _jwt
+from ._flow import Flow
 from .conditions import conditions_met
 from .discovery import MetadataProvider
 from .errors import (
@@ -80,7 +81,7 @@ class VisaValidator:
         self._custom_types = frozenset(supported_custom_types)
         self._max_at_age = max_access_token_visa_age
 
-    def validate(self, token: str) -> ValidatedVisa:
+    def validate(self, token: str) -> Flow[ValidatedVisa]:
         unverified = _jwt.decode_unverified(token)
         header = unverified.header
         alg = _jwt.permitted_alg(header, self._profile)
@@ -108,7 +109,7 @@ class VisaValidator:
                     raise UntrustedKeySourceError(
                         "the visa's 'jku' is not trusted for its issuer; it was not fetched"
                     )
-                key = self._keys.from_url(jku, kid, alg)
+                key = yield from self._keys.from_url(jku, kid, alg)
         else:
             fmt = VisaFormat.ACCESS_TOKEN
             if not trusted.allow_access_token_visas:
@@ -123,8 +124,8 @@ class VisaValidator:
             if trusted.static_jwks is not None:
                 key = select_key(trusted.static_jwks, kid, alg)
             else:
-                jwks_uri = self._metadata.get(issuer).require("jwks_uri")
-                key = self._keys.from_url(jwks_uri, kid, alg)
+                metadata = yield from self._metadata.get(issuer)
+                key = yield from self._keys.from_url(metadata.require("jwks_uri"), kid, alg)
 
         claims = _jwt.verify_signature(token, key, alg)
         now = self._clock()
@@ -213,11 +214,15 @@ class PassportValidator:
 
     # -- keys for brokers ----------------------------------------------------
 
-    def broker_key(self, broker: TrustedBroker, kid: str | None, alg: str) -> Any:
+    def broker_key(self, broker: TrustedBroker, kid: str | None, alg: str) -> Flow[Any]:
         if broker.static_jwks is not None:
             return select_key(broker.static_jwks, kid, alg)
-        jwks_uri = broker.jwks_uri or self._metadata.get(broker.issuer).require("jwks_uri")
-        return self._keys.from_url(jwks_uri, kid, alg)
+        jwks_uri = broker.jwks_uri
+        if jwks_uri is None:
+            metadata = yield from self._metadata.get(broker.issuer)
+            jwks_uri = metadata.require("jwks_uri")
+        key = yield from self._keys.from_url(jwks_uri, kid, alg)
+        return key
 
     def trusted_broker(self, issuer: Any) -> TrustedBroker:
         broker = self._trust.broker(issuer) if isinstance(issuer, str) else None
@@ -227,7 +232,7 @@ class PassportValidator:
 
     # -- entry points --------------------------------------------------------
 
-    def validate_passport(self, token: str) -> ValidatedPassport:
+    def validate_passport(self, token: str) -> Flow[ValidatedPassport]:
         if not self._profile.passport_token_exchange:
             raise UnsupportedFeatureError(
                 f"Passport JWTs do not exist in AAI {self._profile.version}"
@@ -245,7 +250,8 @@ class PassportValidator:
         if kid is not None and not isinstance(kid, str):
             raise MalformedTokenError("'kid' header is not a string")
 
-        claims = _jwt.verify_signature(token, self.broker_key(broker, kid, alg), alg)
+        key = yield from self.broker_key(broker, kid, alg)
+        claims = _jwt.verify_signature(token, key, alg)
         iat, exp = _jwt.check_times(claims, self._clock(), self._leeway)
         subject = _jwt.string(claims, "sub")
         assert subject is not None
@@ -261,7 +267,7 @@ class PassportValidator:
         if not isinstance(raw_visas, list) or not all(isinstance(v, str) for v in raw_visas):
             raise InvalidClaimsError(f"passport '{PASSPORT_CLAIM}' is not a list of visa JWTs")
 
-        visas, rejected = self._evaluate(raw_visas, subject, broker.issuer)
+        visas, rejected = yield from self._evaluate(raw_visas, subject, broker.issuer)
         return ValidatedPassport(
             origin=PassportOrigin.PASSPORT_JWT,
             issuer=broker.issuer,
@@ -277,14 +283,14 @@ class PassportValidator:
 
     def validate_userinfo_visas(
         self, visas: Iterable[str], *, subject: str, broker_issuer: str
-    ) -> ValidatedPassport:
+    ) -> Flow[ValidatedPassport]:
         """Validate Visas that this process itself fetched from ``broker_issuer``'s UserInfo.
 
         There is no signed Passport here: the association with ``subject`` rests on the
         TLS connection to the trusted Broker, so only pass values obtained that way.
         """
         broker = self.trusted_broker(broker_issuer)
-        validated, rejected = self._evaluate(list(visas), subject, broker.issuer)
+        validated, rejected = yield from self._evaluate(list(visas), subject, broker.issuer)
         return ValidatedPassport(
             origin=PassportOrigin.USERINFO,
             issuer=broker.issuer,
@@ -302,12 +308,12 @@ class PassportValidator:
 
     def _evaluate(
         self, raw_visas: list[str], subject: str, issuer: str
-    ) -> tuple[tuple[ValidatedVisa, ...], tuple[RejectedVisa, ...]]:
+    ) -> Flow[tuple[tuple[ValidatedVisa, ...], tuple[RejectedVisa, ...]]]:
         rejected: list[RejectedVisa] = []
         valid: list[ValidatedVisa] = []
         for raw in raw_visas:
             try:
-                valid.append(self._visas.validate(raw))
+                valid.append((yield from self._visas.validate(raw)))
             except ValidationError as error:
                 rejected.append(_rejection(raw, error))
 

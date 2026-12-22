@@ -6,13 +6,23 @@ Two roles, kept apart:
   (UserInfo) or a Passport (token exchange).
 * :class:`Clearinghouse` validates Passports and Visas against an explicit
   :class:`TrustPolicy` and returns evidence for the data holder's own policy.
+
+:class:`AsyncAAIClient` and :class:`AsyncClearinghouse` are the same two roles for
+asyncio.
 """
 
 from . import errors
 from ._jwt import decode_unverified
-from .clearinghouse import Clearinghouse, access_expiry, require_ttl
-from .client import AAIClient
-from .http import HttpResponse, HttpTransport, HttpxTransport, UrlPolicy
+from .clearinghouse import AsyncClearinghouse, Clearinghouse, access_expiry, require_ttl
+from .client import AAIClient, AsyncAAIClient
+from .http import (
+    AsyncHttpTransport,
+    AsyncHttpxTransport,
+    HttpResponse,
+    HttpTransport,
+    HttpxTransport,
+    UrlPolicy,
+)
 from .models import (
     IdentityBinding,
     PassportOrigin,
@@ -29,7 +39,7 @@ from .models import (
 )
 from .oidc import AuthorizationRequest
 from .profile import AAI_1_0, AAI_1_2, AAIProfile
-from .storage import InMemoryTokenStore, TokenStore
+from .storage import AsyncTokenStore, InMemoryTokenStore, TokenStore
 from .trust import TrustedBroker, TrustedVisaIssuer, TrustPolicy
 
 __version__ = "0.1.0"
@@ -39,6 +49,11 @@ __all__ = [
     "AAI_1_2",
     "AAIClient",
     "AAIProfile",
+    "AsyncAAIClient",
+    "AsyncClearinghouse",
+    "AsyncHttpTransport",
+    "AsyncHttpxTransport",
+    "AsyncTokenStore",
     "AuthorizationRequest",
     "Clearinghouse",
     "HttpResponse",

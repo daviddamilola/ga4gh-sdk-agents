@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from ga4gh_aai import HttpxTransport, UrlPolicy, errors
+from ga4gh_aai._flow import run
 from ga4gh_aai.conditions import wildcard_match
 from ga4gh_aai.discovery import MetadataProvider
 from ga4gh_aai.http import SafeHttp
@@ -79,10 +80,10 @@ def test_httpx_adapter_does_not_follow_redirects_or_leak_urls():
 def test_live_discovery_and_jwks():
     """Interoperability smoke test against a real Broker (no credentials needed)."""
     http = SafeHttp()
-    metadata = MetadataProvider(http).get(os.environ["GA4GH_AAI_LIVE_ISSUER"])
+    metadata = run(MetadataProvider(http.policy).get(os.environ["GA4GH_AAI_LIVE_ISSUER"]), http)
     assert metadata.token_endpoint and metadata.userinfo_endpoint
     assert "ga4gh_passport_v1" in (metadata.scopes_supported or ())
     jwks = http.get_json(metadata.require("jwks_uri"), "JWKS")
     assert jwks["keys"]
     with pytest.raises(errors.KeyNotFoundError):
-        KeyResolver(http).from_url(metadata.require("jwks_uri"), "no-such-kid", "RS256")
+        run(KeyResolver().from_url(metadata.require("jwks_uri"), "no-such-kid", "RS256"), http)

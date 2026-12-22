@@ -179,6 +179,61 @@ Visas never count towards a grant.
 See the [trust configuration guide](docs/trust.md) and the
 [runnable Clearinghouse example](examples/clearinghouse_example.py).
 
+## Use asyncio
+
+In an asyncio application such as a FastAPI service, use `AsyncAAIClient` and
+`AsyncClearinghouse`. They take the same arguments as `AAIClient` and `Clearinghouse`,
+raise the same errors and run the same checks. Every method that can reach the
+network or the token store is a coroutine, including `begin_authorization()`.
+
+```python
+from ga4gh_aai import AsyncClearinghouse, errors
+
+clearinghouse = AsyncClearinghouse(trust_policy, audiences=[api_root])
+
+
+async def handler(bearer_token: str) -> bool:
+    try:
+        evidence = await clearinghouse.validate_passport(bearer_token)
+    except errors.ValidationError:
+        return False  # Return HTTP 401 from your request handler.
+    return bool(evidence.find("ControlledAccessGrants", value=dataset, source=dac))
+```
+
+Create one `AsyncClearinghouse` when your service starts and share it across
+requests, so they reuse its cached keys and metadata.
+
+The client works the same way.
+
+```python
+from ga4gh_aai import AsyncAAIClient
+
+async with AsyncAAIClient(
+    issuer="https://broker.example.org/oidc",
+    client_id="my-portal",
+    client_secret=SECRET,
+    redirect_uri="https://portal.example.org/callback",
+) as client:
+    request = await client.begin_authorization()
+    ...  # Redirect the researcher, then handle the callback.
+    await client.complete_authorization(request, callback_url)
+    passport = await client.exchange_for_passport([api_root])
+```
+
+You can call one `AsyncAAIClient` from several tasks at once. If the access token
+has expired, the client refreshes it once and every waiting task uses the new
+token. Token exchange and UserInfo requests then run in parallel.
+
+Both classes use `httpx.AsyncClient` by default. Close them with `aclose()` or an
+`async with` block. To use your own HTTP stack, pass a `transport` that implements
+`AsyncHttpTransport`; the SDK leaves a transport you supply open.
+
+`AsyncAAIClient` accepts a `token_store` with either plain or `async` methods.
+Implement `AsyncTokenStore` if your store does I/O, such as a database or cache.
+
+`use_passports()` and `PassportProvider` need the blocking `AAIClient`, because the
+GA4GH SDK calls its token provider from a worker thread.
+
 ## Security defaults
 
 - **Connections.** The SDK requires HTTPS by default. To allow HTTP on localhost,
@@ -201,8 +256,11 @@ See the [trust configuration guide](docs/trust.md) and the
 
 ## Limitations and test coverage
 
-The API is synchronous. The library doesn't provide an identity provider, Broker,
-data service or tools for building Passport or Visa issuers.
+The library doesn't provide an identity provider, Broker, data service or tools
+for building Passport or Visa issuers.
+
+The asyncio API has no adapter for the GA4GH SDK and hasn't been run against a live
+Broker.
 
 Access Token Polling isn't implemented yet. The SDK therefore rejects legacy Visa
 Access Tokens older than one hour with `StaleVisaError`.
@@ -211,7 +269,9 @@ The SDK checks `exp` and `asserted` but doesn't otherwise check for revocation.
 Revalidate credentials on each request or use `access_expiry()` to limit session
 length.
 
-Most tests use the in-process environment in `tests/conftest.py`. The adapter has
+Most tests use the in-process environment in `tests/conftest.py`. The client and
+Clearinghouse tests run twice, once against the blocking classes and once against
+the asyncio classes. The adapter has
 been tested with `ga4gh-sdk` 0.1.0 and a local HTTP server. Testing against live
 TES, WES, DRS and TRS deployments is still outstanding.
 
@@ -229,8 +289,8 @@ Login, UserInfo and token exchange haven't been tested against a live Broker yet
 
 | Module | What it covers |
 | --- | --- |
-| `client.py` | Public `AAIClient` API |
-| `clearinghouse.py` | Public `Clearinghouse` API and expiry helpers |
+| `client.py` | Public `AAIClient` and `AsyncAAIClient` APIs |
+| `clearinghouse.py` | Public `Clearinghouse` and `AsyncClearinghouse` APIs, and expiry helpers |
 | `oidc.py` | Authorization, token requests, token exchange and UserInfo |
 | `validation.py` | Visa and Passport validation, including identity binding |
 | `conditions.py` | Matching Visa `conditions` |
@@ -239,3 +299,4 @@ Login, UserInfo and token exchange haven't been tested against a live Broker yet
 | `http.py`, `discovery.py`, `keys.py`, `storage.py` | Interfaces and adapters for HTTP, discovery, keys and storage |
 | `models.py`, `errors.py`, `profile.py` | Value objects, typed errors and version profiles |
 | `_model.py` | Shared Pydantic base that keeps field values out of errors |
+| `_flow.py` | Runs each protocol step with blocking or asyncio I/O, so both APIs share one implementation |
