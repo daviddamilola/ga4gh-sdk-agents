@@ -143,7 +143,7 @@ class PassportToken:
 
     def bearer_for(self, url: str) -> dict[str, str]:
         """``Authorization`` header for ``url``, refusing destinations it was not requested for."""
-        if not any(_url_within(url, destination) for destination in self.destinations):
+        if not any(url_within(url, destination) for destination in self.destinations):
             host = urlsplit(url).hostname
             raise TokenAudienceError(
                 f"this Passport was not requested for host '{host}'; "
@@ -152,7 +152,7 @@ class PassportToken:
         return {"Authorization": f"Bearer {self.token.reveal()}"}
 
 
-def _url_within(url: str, base: str) -> bool:
+def url_within(url: str, base: str) -> bool:
     u, b = urlsplit(url), urlsplit(base)
     if (u.scheme, u.hostname, u.port) != (b.scheme, b.hostname, b.port):
         return False

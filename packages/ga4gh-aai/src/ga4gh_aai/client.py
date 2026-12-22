@@ -71,6 +71,11 @@ class AAIClient:
         self._store: TokenStore = token_store or InMemoryTokenStore()
         self._store_key = store_key
 
+    @property
+    def url_policy(self) -> UrlPolicy:
+        """The URL policy this client applies to every address it contacts."""
+        return self._http.policy
+
     # -- discovery -----------------------------------------------------------
 
     def metadata(self) -> ProviderMetadata:
