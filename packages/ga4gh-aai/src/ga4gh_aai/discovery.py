@@ -4,41 +4,45 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
+from pydantic import Field, model_validator
+
+from ._model import ErrorType, WireModel
 from .errors import DiscoveryError
 from .http import SafeHttp
 
 Clock = Callable[[], float]
 
 
-@dataclass(frozen=True)
-class ProviderMetadata:
+class ProviderMetadata(WireModel):
+    """The parts of an OIDC discovery document the SDK uses; ``raw`` holds all of it."""
+
+    error_type: ClassVar[ErrorType] = DiscoveryError
+    label: ClassVar[str] = "issuer metadata"
+
     issuer: str
-    authorization_endpoint: str | None
-    token_endpoint: str | None
-    userinfo_endpoint: str | None
-    jwks_uri: str | None
-    grant_types_supported: tuple[str, ...] | None
-    code_challenge_methods_supported: tuple[str, ...] | None
-    scopes_supported: tuple[str, ...] | None
-    raw: dict[str, Any] = field(repr=False, default_factory=dict)
+    authorization_endpoint: str | None = None
+    token_endpoint: str | None = None
+    userinfo_endpoint: str | None = None
+    jwks_uri: str | None = None
+    grant_types_supported: tuple[str, ...] | None = Field(default=None, strict=False)
+    code_challenge_methods_supported: tuple[str, ...] | None = Field(default=None, strict=False)
+    scopes_supported: tuple[str, ...] | None = Field(default=None, strict=False)
+    raw: dict[str, Any] = Field(default_factory=dict, repr=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _keep_raw(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "raw" not in data:
+            return {**data, "raw": dict(data)}
+        return data
 
     def require(self, name: str) -> str:
         value = getattr(self, name)
         if not value:
             raise DiscoveryError(f"issuer metadata for {self.issuer} has no '{name}'")
         return str(value)
-
-
-def _string_list(raw: dict[str, Any], name: str) -> tuple[str, ...] | None:
-    value = raw.get(name)
-    if value is None:
-        return None
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise DiscoveryError(f"issuer metadata field '{name}' is not a list of strings")
-    return tuple(value)
 
 
 class MetadataProvider:
@@ -71,22 +75,9 @@ class MetadataProvider:
                 f"metadata served for {issuer} names a different issuer; "
                 "configure the issuer exactly as the provider publishes it"
             )
-        endpoints: dict[str, str | None] = {}
+        metadata = ProviderMetadata.parse(raw)
         for name in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"):
-            value = raw.get(name)
+            value = getattr(metadata, name)
             if value is not None:
-                if not isinstance(value, str):
-                    raise DiscoveryError(f"issuer metadata field '{name}' is not a string")
                 self._http.policy.check(value, name)
-            endpoints[name] = value
-        return ProviderMetadata(
-            issuer=issuer,
-            authorization_endpoint=endpoints["authorization_endpoint"],
-            token_endpoint=endpoints["token_endpoint"],
-            userinfo_endpoint=endpoints["userinfo_endpoint"],
-            jwks_uri=endpoints["jwks_uri"],
-            grant_types_supported=_string_list(raw, "grant_types_supported"),
-            code_challenge_methods_supported=_string_list(raw, "code_challenge_methods_supported"),
-            scopes_supported=_string_list(raw, "scopes_supported"),
-            raw=raw,
-        )
+        return metadata

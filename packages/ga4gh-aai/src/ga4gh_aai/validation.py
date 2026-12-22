@@ -12,10 +12,9 @@ import logging
 import time
 from collections.abc import Callable, Collection, Iterable
 from typing import Any, Literal
-from urllib.parse import unquote
 
 from . import _jwt
-from .conditions import conditions_met, parse_conditions
+from .conditions import conditions_met
 from .discovery import MetadataProvider
 from .errors import (
     ConditionsNotMetError,
@@ -35,6 +34,8 @@ from .errors import (
 from .keys import KeyResolver, select_key
 from .models import (
     _SEAL,
+    LINKED_IDENTITIES,
+    STANDARD_VISA_TYPES,
     IdentityBinding,
     PassportOrigin,
     RejectedVisa,
@@ -43,6 +44,7 @@ from .models import (
     ValidatedVisa,
     VisaFormat,
     VisaObject,
+    parse_linked_identities,
 )
 from .profile import AAI_1_2, PASSPORT_CLAIM, PASSPORT_JWT_TYP, VISA_CLAIM, AAIProfile
 from .trust import TrustedBroker, TrustPolicy
@@ -50,28 +52,6 @@ from .trust import TrustedBroker, TrustPolicy
 logger = logging.getLogger("ga4gh_aai")
 
 Clock = Callable[[], float]
-
-LINKED_IDENTITIES = "LinkedIdentities"
-#: Standard types whose ``value`` is a URL Claim.
-_URL_VALUED = ("AcceptedTermsAndPolicies", "ResearcherStatus", "ControlledAccessGrants")
-#: Standard types that MUST carry ``by``.
-_BY_REQUIRED = ("AcceptedTermsAndPolicies", "ControlledAccessGrants")
-STANDARD_VISA_TYPES = frozenset({"AffiliationAndRole", LINKED_IDENTITIES, *_URL_VALUED})
-BY_VALUES = frozenset({"self", "peer", "system", "so", "dac"})
-MAX_URL_CLAIM_LENGTH = 255
-
-_VISA_OBJECT_FIELDS = ("type", "asserted", "value", "source", "by", "conditions")
-
-
-def parse_linked_identities(value: str) -> tuple[tuple[str, str], ...]:
-    """Decode a LinkedIdentities value into (sub, iss) pairs."""
-    pairs = []
-    for entry in value.split(";"):
-        sub, sep, iss = entry.partition(",")
-        if not sep or not sub or not iss or "," in iss:
-            raise InvalidClaimsError("LinkedIdentities value is not '<sub>,<iss>' entries")
-        pairs.append((unquote(sub), unquote(iss)))
-    return tuple(pairs)
 
 
 class VisaValidator:
@@ -182,39 +162,14 @@ class VisaValidator:
     def _visa_object(self, raw: Any, now: float) -> VisaObject:
         if not isinstance(raw, dict):
             raise InvalidClaimsError(f"token has no '{VISA_CLAIM}' object")
+        # Unsupported types are ignored as such, before their content is judged.
         type_ = _jwt.string(raw, "type")
-        value = _jwt.string(raw, "value")
-        source = _jwt.string(raw, "source")
-        asserted = _jwt.number(raw, "asserted")
-        by = _jwt.string(raw, "by", required=False)
-        assert type_ and value and source and asserted is not None
-
         if type_ not in STANDARD_VISA_TYPES and type_ not in self._custom_types:
             raise UnsupportedVisaTypeError("visa type is not supported by this clearinghouse")
-        if asserted > now + self._leeway:
+        visa = VisaObject.parse(raw)
+        if visa.asserted > now + self._leeway:
             raise InvalidClaimsError("visa 'asserted' is in the future")
-        if len(source) > MAX_URL_CLAIM_LENGTH:
-            raise InvalidClaimsError("visa 'source' exceeds the URL claim length limit")
-        if by is not None and by not in BY_VALUES:
-            raise InvalidClaimsError("visa 'by' is not one of the defined values")
-        if type_ in _BY_REQUIRED and by is None:
-            raise InvalidClaimsError(f"a {type_} visa must include 'by'")
-        if type_ in _URL_VALUED and len(value) > MAX_URL_CLAIM_LENGTH:
-            raise InvalidClaimsError("visa 'value' exceeds the URL claim length limit")
-        if type_ == "AffiliationAndRole" and "@" not in value:
-            raise InvalidClaimsError("AffiliationAndRole value has no '@'")
-        if type_ == LINKED_IDENTITIES:
-            parse_linked_identities(value)
-
-        return VisaObject(
-            type=type_,
-            asserted=asserted,
-            value=value,
-            source=source,
-            by=by,
-            conditions=parse_conditions(raw.get("conditions")),
-            extra={k: v for k, v in raw.items() if k not in _VISA_OBJECT_FIELDS},
-        )
+        return visa
 
 
 IdentityBindingMode = Literal["strict", "broker"]

@@ -59,8 +59,10 @@ def test_valid_passport_yields_evidence(env: Env):
 def test_es256_visa_is_accepted_under_1_2_and_rejected_under_1_0(env: Env):
     issuer = FakeVisaIssuer(env.network, "https://es.example", alg="ES256")
     trust = TrustPolicy(
-        brokers=[TrustedBroker(BROKER)],
-        visa_issuers=[TrustedVisaIssuer(issuer.issuer, jku=[issuer.jku], trusted_sources=[SOURCE])],
+        brokers=[TrustedBroker(issuer=BROKER)],
+        visa_issuers=[
+            TrustedVisaIssuer(issuer=issuer.issuer, jku=[issuer.jku], trusted_sources=[SOURCE])
+        ],
     )
     visa = issuer.visa()
     assert env.clearinghouse(trust).validate_visa(visa).issuer == issuer.issuer
@@ -177,9 +179,9 @@ def test_untrusted_assertion_source(env: Env):
 
 def test_trust_configuration_must_be_explicit():
     with pytest.raises(errors.ConfigurationError):
-        TrustedVisaIssuer(VISA_ISSUER, jku=[VISA_ISSUER + "/jwks"])  # no sources
+        TrustedVisaIssuer(issuer=VISA_ISSUER, jku=[VISA_ISSUER + "/jwks"])  # no sources
     with pytest.raises(errors.ConfigurationError):
-        TrustedVisaIssuer(VISA_ISSUER, trusted_sources=[SOURCE])  # no keys
+        TrustedVisaIssuer(issuer=VISA_ISSUER, trusted_sources=[SOURCE])  # no keys
 
 
 def test_untrusted_broker(env: Env):
@@ -318,10 +320,10 @@ def legacy_visa(env: Env, **claims) -> str:
 
 def legacy_trust(env: Env, allow: bool) -> TrustPolicy:
     return TrustPolicy(
-        brokers=[TrustedBroker(BROKER)],
+        brokers=[TrustedBroker(issuer=BROKER)],
         visa_issuers=[
             TrustedVisaIssuer(
-                BROKER,
+                issuer=BROKER,
                 jku=[BROKER + "/jwks"],
                 trusted_sources=[SOURCE],
                 allow_access_token_visas=allow,
@@ -360,10 +362,10 @@ def other_issuer(env: Env) -> tuple[FakeVisaIssuer, TrustPolicy]:
     """A second visa issuer that knows the user under a different subject."""
     ega = FakeVisaIssuer(env.network, "https://ega.example")
     trust = TrustPolicy(
-        brokers=[TrustedBroker(BROKER)],
+        brokers=[TrustedBroker(issuer=BROKER)],
         visa_issuers=[
-            TrustedVisaIssuer(BROKER, jku=[BROKER + "/jwks"], trusted_sources=[BROKER]),
-            TrustedVisaIssuer(ega.issuer, jku=[ega.jku], trusted_sources=[SOURCE]),
+            TrustedVisaIssuer(issuer=BROKER, jku=[BROKER + "/jwks"], trusted_sources=[BROKER]),
+            TrustedVisaIssuer(issuer=ega.issuer, jku=[ega.jku], trusted_sources=[SOURCE]),
         ],
     )
     return ega, trust

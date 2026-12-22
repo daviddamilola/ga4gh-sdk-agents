@@ -8,52 +8,12 @@ are met, so anything this module cannot evaluate fails closed.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
 
-from .errors import InvalidClaimsError
-from .models import ConditionClause, VisaObject
+from .models import CONDITION_MATCHABLE, ConditionClause, VisaObject, parse_conditions
 
-#: String-valued Visa Object claims a clause may match (``type`` is always required).
-_MATCHABLE = ("value", "source", "by")
-_FORBIDDEN = ("conditions", "asserted")
+__all__ = ["conditions_met", "parse_conditions", "wildcard_match"]
+
 _KINDS = ("const", "pattern", "split_pattern")
-
-
-def parse_conditions(raw: Any) -> tuple[tuple[ConditionClause, ...], ...]:
-    """Parse the two-nested-lists structure. Malformed structure rejects the Visa."""
-    if raw is None:
-        return ()
-    if not isinstance(raw, list):
-        raise InvalidClaimsError("visa 'conditions' is not a list")
-    parsed = []
-    for group in raw:
-        if not isinstance(group, list) or not group:
-            raise InvalidClaimsError("visa 'conditions' must be a list of non-empty lists")
-        parsed.append(tuple(_parse_clause(clause) for clause in group))
-    return tuple(parsed)
-
-
-def _parse_clause(clause: Any) -> ConditionClause:
-    if not isinstance(clause, dict):
-        raise InvalidClaimsError("condition clause is not an object")
-    type_ = clause.get("type")
-    if not isinstance(type_, str) or not type_:
-        raise InvalidClaimsError("condition clause has no 'type'")
-    matchers = []
-    for name, spec in clause.items():
-        if name == "type":
-            continue
-        if name in _FORBIDDEN:
-            raise InvalidClaimsError(f"condition clause must not match '{name}'")
-        if not isinstance(spec, str):
-            raise InvalidClaimsError("condition clause values must be strings")
-        kind, sep, suffix = spec.partition(":")
-        if not sep:
-            kind = ""  # no prefix: can never match
-        matchers.append((name, kind, suffix))
-    if not matchers:
-        raise InvalidClaimsError("condition clause needs a claim besides 'type'")
-    return ConditionClause(type=type_, matchers=tuple(matchers))
 
 
 def wildcard_match(pattern: str, text: str) -> bool:
@@ -84,7 +44,7 @@ def _clause_matches(clause: ConditionClause, visa: VisaObject) -> bool:
         return False
     for name, kind, suffix in clause.matchers:
         # Unknown claim names or prefixes cannot be confirmed: the clause fails.
-        if name not in _MATCHABLE or kind not in _KINDS:
+        if name not in CONDITION_MATCHABLE or kind not in _KINDS:
             return False
         actual = getattr(visa, name)
         if not isinstance(actual, str):

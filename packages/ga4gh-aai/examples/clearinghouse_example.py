@@ -21,10 +21,10 @@ DAC = "https://dac.example.org"
 
 clearinghouse = Clearinghouse(
     TrustPolicy(
-        brokers=[TrustedBroker("https://broker.example.org/oidc")],
+        brokers=[TrustedBroker(issuer="https://broker.example.org/oidc")],
         visa_issuers=[
             TrustedVisaIssuer(
-                "https://visas.example.org",
+                issuer="https://visas.example.org",
                 jku=["https://visas.example.org/jwks"],
                 trusted_sources=[DAC],
             )

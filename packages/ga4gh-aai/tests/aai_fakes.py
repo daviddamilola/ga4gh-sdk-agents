@@ -352,8 +352,8 @@ class Env:
         options: dict[str, Any] = {"jku": [self.issuer.jku], "trusted_sources": [SOURCE]}
         options.update(issuer_overrides)
         return TrustPolicy(
-            brokers=[TrustedBroker(self.broker.issuer)],
-            visa_issuers=[TrustedVisaIssuer(self.issuer.issuer, **options)],
+            brokers=[TrustedBroker(issuer=self.broker.issuer)],
+            visa_issuers=[TrustedVisaIssuer(issuer=self.issuer.issuer, **options)],
         )
 
     def clearinghouse(self, trust: TrustPolicy | None = None, **kwargs: Any) -> Clearinghouse:
