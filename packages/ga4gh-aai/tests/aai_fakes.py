@@ -7,8 +7,10 @@ can assert exactly which credential went to which destination. ``FakeBroker`` an
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
+import inspect
 import json
 import time
 import uuid
@@ -22,6 +24,8 @@ from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 from ga4gh_aai import (
     AAIClient,
+    AsyncAAIClient,
+    AsyncClearinghouse,
     Clearinghouse,
     HttpResponse,
     TrustedBroker,
@@ -92,6 +96,31 @@ class FakeNetwork:
             for r in self.requests
             if secret in json.dumps([r.url, r.headers, r.form], default=str)
         ]
+
+
+class AsyncFakeNetwork:
+    """The same fake network behind the asyncio HTTP port."""
+
+    def __init__(self, network: FakeNetwork):
+        self.network = network
+
+    async def request(self, method, url, *, headers=None, form=None, timeout=10.0) -> HttpResponse:
+        await asyncio.sleep(0)  # give other tasks a turn, as real I/O would
+        return self.network.request(method, url, headers=headers, form=form, timeout=timeout)
+
+
+class Blocking:
+    """Calls an asyncio facade like its blocking twin, so one test body covers both."""
+
+    def __init__(self, target: Any, loop: asyncio.AbstractEventLoop):
+        self.target = target
+        self._loop = loop
+
+    def __getattr__(self, name: str) -> Any:
+        attribute = getattr(self.target, name)
+        if not inspect.iscoroutinefunction(attribute):
+            return attribute
+        return lambda *args, **kwargs: self._loop.run_until_complete(attribute(*args, **kwargs))
 
 
 class FakeVisaIssuer:
@@ -347,6 +376,8 @@ class Env:
     broker: FakeBroker
     issuer: FakeVisaIssuer
     extra: dict[str, Any] = field(default_factory=dict)
+    # With a loop, client() and clearinghouse() build the asyncio classes behind Blocking.
+    loop: asyncio.AbstractEventLoop | None = None
 
     def trust(self, **issuer_overrides: Any) -> TrustPolicy:
         options: dict[str, Any] = {"jku": [self.issuer.jku], "trusted_sources": [SOURCE]}
@@ -356,22 +387,32 @@ class Env:
             visa_issuers=[TrustedVisaIssuer(issuer=self.issuer.issuer, **options)],
         )
 
-    def clearinghouse(self, trust: TrustPolicy | None = None, **kwargs: Any) -> Clearinghouse:
+    def clearinghouse(self, trust: TrustPolicy | None = None, **kwargs: Any) -> Any:
         kwargs.setdefault("audiences", [DRS])
-        return Clearinghouse(trust or self.trust(), transport=self.network, **kwargs)
+        if self.loop is None:
+            return Clearinghouse(trust or self.trust(), transport=self.network, **kwargs)
+        return Blocking(
+            AsyncClearinghouse(
+                trust or self.trust(), transport=AsyncFakeNetwork(self.network), **kwargs
+            ),
+            self.loop,
+        )
 
-    def client(self, **kwargs: Any) -> AAIClient:
+    def client(self, **kwargs: Any) -> Any:
         options: dict[str, Any] = {
             "issuer": self.broker.issuer,
             "client_id": CLIENT_ID,
             "client_secret": CLIENT_SECRET,
             "redirect_uri": REDIRECT,
-            "transport": self.network,
         }
         options.update(kwargs)
-        return AAIClient(**options)
+        if self.loop is None:
+            return AAIClient(transport=self.network, **options)
+        return Blocking(
+            AsyncAAIClient(transport=AsyncFakeNetwork(self.network), **options), self.loop
+        )
 
-    def signed_in_client(self, sub: str = "alice", **kwargs: Any) -> AAIClient:
+    def signed_in_client(self, sub: str = "alice", **kwargs: Any) -> Any:
         client = self.client(**kwargs)
         request = client.begin_authorization()
         client.complete_authorization(request, self.broker.authorize(request.url, sub))

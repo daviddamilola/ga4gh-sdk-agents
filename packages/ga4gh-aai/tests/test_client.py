@@ -9,6 +9,11 @@ from aai_fakes import BROKER, CLIENT_SECRET, DRS, REDIRECT, Env
 from ga4gh_aai import AAI_1_0, UrlPolicy, errors
 
 
+@pytest.fixture
+def env(both_apis: Env) -> Env:
+    return both_apis
+
+
 def test_authorization_request_uses_pkce_state_and_nonce(env: Env):
     request = env.client().begin_authorization()
     params = dict(parse_qsl(urlsplit(request.url).query))

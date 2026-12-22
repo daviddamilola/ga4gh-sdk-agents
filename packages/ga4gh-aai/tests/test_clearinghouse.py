@@ -37,6 +37,11 @@ from ga4gh_aai import (
 )
 
 
+@pytest.fixture
+def env(both_apis: Env) -> Env:
+    return both_apis
+
+
 def reasons(evidence) -> list[type]:
     return [type(r.error) for r in evidence.rejected]
 
